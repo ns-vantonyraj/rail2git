@@ -1,0 +1,8 @@
+{
+  "sections": [
+    { "id": 101, "name": "Gateway", "parent_id": null, "suite_id": 929 },
+    { "id": 102, "name": "Rewriter", "parent_id": 101, "suite_id": 929 },
+    { "id": 103, "name": "Alerts", "parent_id": null, "suite_id": 929 }
+  ],
+  "_links": { "next": null }
+}

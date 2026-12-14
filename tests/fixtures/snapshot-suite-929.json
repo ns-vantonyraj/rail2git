@@ -1,0 +1,56 @@
+{
+  "source": {
+    "host": "https://example.testrail.net",
+    "project_id": 17,
+    "suite_id": 929,
+    "captured_at": "2026-12-01T00:00:00Z"
+  },
+  "sections": [
+    { "id": 101, "name": "NAA Query Rewriter", "parent_id": null },
+    { "id": 102, "name": "Alerts", "parent_id": null }
+  ],
+  "cases": [
+    {
+      "id": 51000001,
+      "title": "Suggest-signature query (no time filter) completes within the latency budget",
+      "section_id": 101,
+      "priority_id": 3,
+      "refs": "ENG-0000000,DTE-000000",
+      "updated_on": 1793772174,
+      "custom_automatable": 1,
+      "custom_automated": 1,
+      "custom_automation_type": 0,
+      "custom_preconds": "QA01 stack reachable; tenant 1016 seeded with 5000 signatures.",
+      "custom_steps": "Issue the suggest query with no time filter.\nRead the rewritten SQL from the gateway debug header.",
+      "custom_expected": "Rewritten SQL equals the original.\np95 latency is at or below 800 ms."
+    },
+    {
+      "id": 51000002,
+      "title": "Suggest shape with explicit time filter is not rewritten",
+      "section_id": 101,
+      "priority_id": 2,
+      "refs": "ENG-0000000",
+      "updated_on": 1793772174,
+      "custom_automatable": 1,
+      "custom_automated": 0,
+      "custom_automation_type": 6,
+      "custom_preconds": "",
+      "custom_steps": "Issue a suggest query with an explicit time filter.",
+      "custom_expected": "The rewritten SQL contains the time predicate."
+    },
+    {
+      "id": 51000003,
+      "title": "Filter-less RBAC polling SQL shape is not rewritten",
+      "section_id": 102,
+      "priority_id": 2,
+      "refs": "ENG-0000000,DTE-000000",
+      "updated_on": 1793772174,
+      "custom_automatable": 0,
+      "custom_automated": 0,
+      "custom_automation_type": 6,
+      "custom_preconds": "",
+      "custom_steps": "",
+      "custom_expected": "Polling SQL is returned unchanged."
+    }
+  ]
+}

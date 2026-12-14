@@ -1,0 +1,67 @@
+{
+  "source": {
+    "host": "https://example.testrail.net",
+    "project_id": 17,
+    "suite_id": 929,
+    "captured_at": "2026-12-14T00:00:00Z"
+  },
+  "sections": [
+    { "id": 101, "name": "Checkout", "parent_id": null }
+  ],
+  "cases": [
+    {
+      "id": 4001,
+      "title": "Rejects an expired code",
+      "section_id": 101,
+      "priority_id": 1,
+      "custom_automatable": 1,
+      "custom_automated": 1,
+      "custom_automation_type": 0
+    },
+    {
+      "id": 4002,
+      "title": "Legacy single case",
+      "section_id": 101,
+      "priority_id": 3,
+      "custom_automatable": 0,
+      "custom_automated": 0,
+      "custom_automation_type": 6
+    },
+    {
+      "id": 4003,
+      "title": "Parametrized value case",
+      "section_id": 101,
+      "priority_id": 3,
+      "custom_automatable": 1,
+      "custom_automated": 0,
+      "custom_automation_type": 6
+    },
+    {
+      "id": 4004,
+      "title": "Renders a receipt PDF",
+      "section_id": 101,
+      "priority_id": 2,
+      "custom_automatable": 1,
+      "custom_automated": 1,
+      "custom_automation_type": 0
+    },
+    {
+      "id": 4006,
+      "title": "Accepts a valid code",
+      "section_id": 101,
+      "priority_id": 2,
+      "custom_automatable": 1,
+      "custom_automated": 0,
+      "custom_automation_type": 6
+    },
+    {
+      "id": 4007,
+      "title": "Manual exploration of the refund flow",
+      "section_id": 101,
+      "priority_id": 3,
+      "custom_automatable": 0,
+      "custom_automated": 0,
+      "custom_automation_type": 6
+    }
+  ]
+}

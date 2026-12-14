@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rail2git"
+version = "0.1.0"
+description = "Git-native test management: migrate TestRail into a Markdown spec store and keep it honest with CI."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pyyaml>=6.0",
+    "jsonschema>=4.20",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+rail2git = "rail2git.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["rail2git*"]
+
+[tool.setuptools.package-data]
+rail2git = ["schemas/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# tests/fixtures holds sample repos for the indexer to *scan*: they import
+# pytest_robin and are intentionally not runnable, so pytest must not collect them.
+norecursedirs = ["fixtures", ".*", "build", "dist", "node_modules"]

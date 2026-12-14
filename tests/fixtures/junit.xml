@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="pytest" tests="3" failures="1">
+    <testcase classname="tests.test_promo.TestLegacy" name="test_one" time="0.12"/>
+    <testcase classname="tests.test_promo" name="test_parametrized[1]" time="0.05">
+      <failure message="assert 1 == 2">AssertionError: assert 1 == 2</failure>
+    </testcase>
+    <testcase classname="tests.test_promo" name="test_comment_only" time="0.01"/>
+  </testsuite>
+  <testsuite name="playwright" tests="1">
+    <testcase classname="web.checkout.spec.ts" name="Checkout › rejects expired code" time="1.2"/>
+  </testsuite>
+</testsuites>

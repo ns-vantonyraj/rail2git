@@ -1,0 +1,438 @@
+"""Command line entry point.
+
+Deliberately argparse rather than a CLI framework: this has to run inside a
+GitHub Action with no install step beyond ``pip install``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+from typing import Sequence
+
+import yaml
+
+from . import __version__
+from .ids import allocate, format_id, load_products, used_ids
+from .importer import ImportAborted, apply_import, plan_import
+from .capture import build as build_snapshot
+from .capture import load_cases, load_sections, write_snapshot
+from .dedup import find_clusters, write_report as write_dedup_report
+from .indexer import merge, scan_repo, write_index
+from .junit import parse_many
+from .reconcile import reconcile, write_report
+from .runtime import dangling_refs, ingest, match_runs, rollup
+from .snapshot import load_snapshot
+from .spec import load_schema, validate_document
+
+_ID_IN_NAME = re.compile(r"^TC-(\d+)(?:-|$)")
+
+
+def cmd_validate(args: argparse.Namespace) -> int:
+    root = Path(args.specs)
+    if not root.is_dir():
+        print(f"error: {root} is not a directory", file=sys.stderr)
+        return 2
+
+    schema = load_schema(args.schema)
+    paths = sorted(root.rglob("TC-*.md"))
+    if not paths:
+        print(f"error: no TC-*.md files under {root}", file=sys.stderr)
+        return 2
+
+    errors: list[str] = []
+    holders: dict[int, list[Path]] = {}
+    for path in paths:
+        errors.extend(validate_document(path, schema))
+        match = _ID_IN_NAME.match(path.name)
+        if match:
+            holders.setdefault(int(match.group(1)), []).append(path)
+
+    for number, owners in sorted(holders.items()):
+        if len(owners) > 1:
+            listed = ", ".join(str(p) for p in owners)
+            errors.append(f"duplicate id TC-{number} in {len(owners)} files: {listed}")
+
+    if args.repo:
+        index = merge([scan_repo(path) for path in args.repo])
+        for spec_path, ref in dangling_refs(root, index):
+            errors.append(
+                f"{spec_path}: dangling test_ref {ref.get('path')}::{ref.get('name')}"
+            )
+
+    if errors:
+        for error in errors:
+            print(error)
+        print(f"\n{len(errors)} error(s) across {len(paths)} spec(s)")
+        return 1
+
+    print(f"ok: {len(paths)} spec(s) valid")
+    return 0
+
+
+def cmd_ids(args: argparse.Namespace) -> int:
+    products = load_products(args.meta)
+    if args.product not in products:
+        known = ", ".join(sorted(products)) or "(none declared)"
+        print(f"error: unknown product {args.product!r}. known: {known}", file=sys.stderr)
+        return 2
+
+    reserved = allocate(products[args.product], used_ids(args.specs), args.count)
+    for number in reserved:
+        print(format_id(number))
+    return 0
+
+
+def cmd_import(args: argparse.Namespace) -> int:
+    products = load_products(args.meta)
+    product = products.get(args.product)
+    if product is None:
+        known = ", ".join(sorted(products)) or "(none declared)"
+        print(f"error: unknown product {args.product!r}. known: {known}", file=sys.stderr)
+        return 2
+
+    meta = yaml.safe_load(Path(args.meta).read_text(encoding="utf-8")) or {}
+    options = {str(k): str(v) for k, v in (meta.get("automation_type_options") or {}).items()}
+    snapshot = load_snapshot(args.snapshot, automation_options=options or None)
+
+    # A suite in the wrong product is the cheapest mistake to make and the most
+    # expensive to unpick: every id lands in the wrong range.
+    if product.testrail_suites and snapshot.suite_id not in product.testrail_suites:
+        print(
+            f"error: snapshot is suite {snapshot.suite_id}, not in product "
+            f"{args.product!r} suites {list(product.testrail_suites)}",
+            file=sys.stderr,
+        )
+        return 2
+
+    index = merge([scan_repo(path) for path in args.repo]) if args.repo else None
+
+    plan = plan_import(
+        snapshot,
+        specs_root=args.specs,
+        product=product,
+        feature_override=args.feature,
+        limit=args.limit,
+        index=index,
+    )
+
+    print(
+        f"snapshot: {snapshot.host or '?'} project {snapshot.project_id} "
+        f"suite {snapshot.suite_id} captured {snapshot.captured_at or '?'}"
+    )
+    if index is not None:
+        print(f"indexed: {len(index.tests)} test(s) across {len(args.repo)} repo(s)")
+    print(f"cases {len(snapshot)} -> create {plan.creates}, skip {plan.skips}")
+    for tr_id, reason in plan.skipped:
+        print(f"  skip {tr_id}: {reason}")
+    for item in plan.create[:10]:
+        print(f"  {item.tc_id} <- {item.case.tr_id}  {item.path}")
+    if plan.creates > 10:
+        print(f"  ... and {plan.creates - 10} more")
+
+    if plan.flagged_but_unbound:
+        print(
+            f"\nnote: {len(plan.flagged_but_unbound)} case(s) flagged automated in TestRail "
+            f"have no binding in the indexed repo(s) — imported as manual-backlog:"
+        )
+        for tr_id in plan.flagged_but_unbound[:10]:
+            print(f"  {tr_id}")
+        if len(plan.flagged_but_unbound) > 10:
+            print(f"  ... and {len(plan.flagged_but_unbound) - 10} more")
+        print("  if their tests live in a repo you did not pass --repo for, index that repo too")
+
+    if not plan.create:
+        print("nothing to do")
+        return 0
+    if not args.apply:
+        print("\ndry run — re-run with --apply to write")
+        return 0
+
+    try:
+        written = apply_import(plan, specs_root=args.specs, schema=load_schema(args.schema))
+    except ImportAborted as exc:
+        for error in exc.errors:
+            print(error, file=sys.stderr)
+        print(f"aborted: {exc}", file=sys.stderr)
+        return 1
+
+    print(f"\nwrote {len(written)} spec(s) under {args.specs}")
+    return 0
+
+
+def cmd_index(args: argparse.Namespace) -> int:
+    result = scan_repo(args.repo)
+    summary = result.summary()
+
+    print(f"scanned {summary['files_scanned']} file(s) under {summary['repo']}")
+    print(
+        f"tests {summary['tests']}  bound {summary['bound_tests']}  "
+        f"unique case ids {summary['unique_case_ids']}"
+    )
+    print(
+        f"strong bindings {summary['strong_bindings']}  weak refs {summary['weak_refs']}  "
+        f"duplicate case ids {summary['duplicate_case_ids']}"
+    )
+    if summary["frameworks"]:
+        frameworks = ", ".join(f"{k}={v}" for k, v in sorted(summary["frameworks"].items()))
+        print(f"frameworks: {frameworks}")
+
+    duplicates = result.duplicates()
+    for case_id, tests in sorted(duplicates.items())[:10]:
+        names = ", ".join(f"{t.name} ({t.path}:{t.line})" for t in tests)
+        print(f"  duplicate {case_id}: {names}")
+    if len(duplicates) > 10:
+        print(f"  ... and {len(duplicates) - 10} more duplicate case ids")
+
+    for warning in result.warnings[:10]:
+        print(f"  warning: {warning}")
+    if len(result.warnings) > 10:
+        print(f"  ... and {len(result.warnings) - 10} more warnings")
+
+    if args.out:
+        print(f"wrote {write_index(result, args.out)}")
+    return 0
+
+
+def cmd_capture(args: argparse.Namespace) -> int:
+    cases = load_cases(args.cases)
+    sections = load_sections(args.sections)
+    extra: list[dict] = []
+    for path in args.extra_sections:
+        extra.extend(load_sections(path))
+
+    envelope, report = build_snapshot(
+        cases,
+        sections,
+        project_id=args.project,
+        suite_id=args.suite,
+        host=args.host,
+        captured_at=args.captured_at,
+        extra_sections=extra,
+    )
+
+    print(f"cases {report.cases}, sections {report.sections}")
+    for warning in report.warnings[:20]:
+        print(f"  warning: {warning}")
+    if len(report.warnings) > 20:
+        print(f"  ... and {len(report.warnings) - 20} more")
+
+    if not args.out:
+        print("\nno --out given — nothing written")
+        return 0
+    print(f"wrote {write_snapshot(envelope, args.out)}")
+    return 0
+
+
+def cmd_dedup(args: argparse.Namespace) -> int:
+    index = merge([scan_repo(path) for path in args.repo])
+    clusters = find_clusters(
+        index, jaccard=args.jaccard, cross_owner_only=args.cross_owner_only
+    )
+
+    counts: dict[str, int] = {}
+    for cluster in clusters:
+        counts[cluster.recommendation] = counts.get(cluster.recommendation, 0) + 1
+
+    print(f"tests indexed {len(index.tests)} across {len(args.repo)} repo(s)")
+    tally = ", ".join(f"{name} {count}" for name, count in sorted(counts.items())) or "none"
+    print(f"clusters {len(clusters)} ({tally})")
+    for position, cluster in enumerate(clusters[:5], start=1):
+        names = " | ".join(f"{t.name}" for t in cluster.tests[:4])
+        print(f"  {position}. {cluster.recommendation} (score {cluster.score}) {names}")
+    if len(clusters) > 5:
+        print(f"  ... and {len(clusters) - 5} more")
+
+    if args.out:
+        markdown, data = write_dedup_report(clusters, args.out)
+        print(f"\nwrote {markdown}")
+        print(f"wrote {data}")
+    return 0
+
+
+def cmd_ingest(args: argparse.Namespace) -> int:
+    index = merge([scan_repo(path) for path in args.repo])
+    runs = parse_many(args.junit)
+    matched, unmatched = match_runs(runs, index)
+
+    cases = {case for item in matched for case in item.case_ids}
+    print(f"runs parsed {len(runs)}")
+    print(f"matched {len(matched)} (covering {len(cases)} case id(s)), unmatched {len(unmatched)}")
+    for run in unmatched[:5]:
+        print(f"  unmatched: {run.test_id}")
+    if len(unmatched) > 5:
+        print(f"  ... and {len(unmatched) - 5} more")
+
+    if not args.apply:
+        print("\ndry run — re-run with --apply to write _status/")
+        return 0
+
+    _, _, touched, orphaned = ingest(
+        runs, index, args.specs, commit=args.commit, at=args.at
+    )
+    print(f"wrote state for {len(touched)} spec(s)")
+    if orphaned:
+        print(f"{len(orphaned)} case id(s) have no spec to write to: {', '.join(orphaned[:10])}")
+    return 0
+
+
+def cmd_rollup(args: argparse.Namespace) -> int:
+    changed = rollup(args.specs, apply=args.apply)
+    verb = "updated" if args.apply else "would update"
+    print(f"{len(changed)} spec(s) {verb}" if changed else "no spec changed")
+    for path in changed[:10]:
+        print(f"  {path}")
+    if changed and len(changed) > 10:
+        print(f"  ... and {len(changed) - 10} more")
+    if not args.apply:
+        print("dry run — re-run with --apply to write")
+    return 0
+
+
+def cmd_reconcile(args: argparse.Namespace) -> int:
+    meta = yaml.safe_load(Path(args.meta).read_text(encoding="utf-8")) if args.meta else {}
+    options = {str(k): str(v) for k, v in ((meta or {}).get("automation_type_options") or {}).items()}
+    snapshot = load_snapshot(args.snapshot, automation_options=options or None)
+    index = merge([scan_repo(path) for path in args.repo])
+
+    report = reconcile(
+        snapshot,
+        index,
+        suggest_threshold=args.suggest_threshold,
+        max_suggestions=args.max_suggestions,
+    )
+
+    summary = report.summary()
+    print(f"{summary['suite']}: cases {summary['cases']}, tests indexed {summary['tests']}")
+    for name, count in report.buckets().items():
+        print(f"  {name:<18} {count}")
+
+    if report.duplicates:
+        print("\n  top duplicates:")
+        for entry in report.duplicates[:5]:
+            tests = ", ".join(f"{t.path}::{t.name}" for t in entry.automated_tests)
+            print(f"    {', '.join(entry.tr_ids)} -> {tests}")
+
+    if report.suggestions:
+        print("\n  suggested bindings (review only):")
+        for suggestion in report.suggestions[:5]:
+            print(
+                f"    {suggestion.case_id} ~ {suggestion.test.path}::{suggestion.test.name} "
+                f"({suggestion.score:.2f})"
+            )
+
+    if args.out:
+        markdown, mapping = write_report(report, args.out)
+        print(f"\nwrote {markdown}")
+        print(f"wrote {mapping}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="rail2git", description="Git-native test management.")
+    parser.add_argument("--version", action="version", version=f"rail2git {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    validate = sub.add_parser("validate", help="validate a spec tree")
+    validate.add_argument("specs", nargs="?", default=".", help="root of the spec tree")
+    validate.add_argument("--schema", default=None, help="override the bundled JSON Schema")
+    validate.add_argument(
+        "--repo",
+        action="append",
+        default=[],
+        help="also check that every automation.test_ref resolves in these repos (repeatable)",
+    )
+    validate.set_defaults(func=cmd_validate)
+
+    ids = sub.add_parser("ids", help="allocate TC ids from a product's range")
+    ids.add_argument("--specs", default=".", help="root of the spec tree")
+    ids.add_argument("--meta", required=True, help="path to _meta/products.yaml")
+    ids.add_argument("--product", required=True, help="product slug")
+    ids.add_argument("-n", "--count", type=int, default=1)
+    ids.set_defaults(func=cmd_ids)
+
+    imp = sub.add_parser(
+        "import",
+        help="render TestRail snapshot cases into specs (dry-run by default)",
+    )
+    imp.add_argument("--snapshot", required=True, help="path to a normalised snapshot JSON")
+    imp.add_argument("--specs", default=".", help="root of the spec tree")
+    imp.add_argument("--meta", required=True, help="path to _meta/products.yaml")
+    imp.add_argument("--product", required=True, help="product slug")
+    imp.add_argument(
+        "--repo",
+        action="append",
+        default=[],
+        help="index this repo for bindings; repeatable. Without it, TestRail's own flags decide status",
+    )
+    imp.add_argument("--feature", default=None, help="override the feature folder")
+    imp.add_argument("--limit", type=int, default=None, help="import at most N cases")
+    imp.add_argument("--schema", default=None, help="override the bundled JSON Schema")
+    imp.add_argument("--apply", action="store_true", help="write the files")
+    imp.set_defaults(func=cmd_import)
+
+    index = sub.add_parser("index", help="scan a repo for tests and TestRail bindings")
+    index.add_argument("--repo", required=True, help="repository root to scan")
+    index.add_argument("--out", default=None, help="write the index as JSON")
+    index.set_defaults(func=cmd_index)
+
+    rec = sub.add_parser("reconcile", help="match TestRail cases against the code index")
+    rec.add_argument("--snapshot", required=True, help="path to a normalised snapshot JSON")
+    rec.add_argument(
+        "--repo", action="append", required=True, help="repository root to index (repeatable)"
+    )
+    rec.add_argument("--meta", default=None, help="optional _meta/testrail-map.yaml")
+    rec.add_argument("--suggest-threshold", type=float, default=0.6)
+    rec.add_argument("--max-suggestions", type=int, default=200)
+    rec.add_argument("--out", default=None, help="write reconcile-report.md and mapping.json here")
+    rec.set_defaults(func=cmd_reconcile)
+
+    ing = sub.add_parser("ingest", help="record JUnit results into _status/ (dry-run by default)")
+    ing.add_argument("--junit", action="append", required=True, help="JUnit XML file (repeatable)")
+    ing.add_argument("--specs", default=".", help="root of the spec tree")
+    ing.add_argument("--repo", action="append", required=True, help="repository root to index (repeatable)")
+    ing.add_argument("--commit", default="", help="commit sha these results belong to")
+    ing.add_argument("--at", default=None, help="ISO timestamp override (for replays)")
+    ing.add_argument("--apply", action="store_true", help="write _status/")
+    ing.set_defaults(func=cmd_ingest)
+
+    rol = sub.add_parser("rollup", help="apply _status/ to spec runtime blocks")
+    rol.add_argument("--specs", default=".", help="root of the spec tree")
+    rol.add_argument("--apply", action="store_true", help="write the specs")
+    rol.set_defaults(func=cmd_rollup)
+
+    ded = sub.add_parser("dedup", help="find tests that assert the same thing (report only)")
+    ded.add_argument("--repo", action="append", required=True, help="repository root to index (repeatable)")
+    ded.add_argument("--jaccard", type=float, default=0.8, help="name-similarity threshold")
+    ded.add_argument(
+        "--cross-owner-only",
+        action="store_true",
+        help="only cluster tests whose CODEOWNERS differ",
+    )
+    ded.add_argument("--out", default=None, help="write dedup-report.md and dedup.json here")
+    ded.set_defaults(func=cmd_dedup)
+
+    cap = sub.add_parser("capture", help="pack raw TestRail output into a snapshot file")
+    cap.add_argument("--cases", required=True, help="JSON from tr.py cases")
+    cap.add_argument("--sections", required=True, help="JSON from tr.py get get_sections/…")
+    cap.add_argument(
+        "--extra-sections",
+        action="append",
+        default=[],
+        help="additional get_section/<id> output for sections the sweep missed (repeatable)",
+    )
+    cap.add_argument("--project", type=int, required=True)
+    cap.add_argument("--suite", type=int, required=True)
+    cap.add_argument("--host", default="https://example.testrail.net")
+    cap.add_argument("--captured-at", default=None, help="override the timestamp (for replays)")
+    cap.add_argument("--out", default=None, help="where to write the snapshot JSON")
+    cap.set_defaults(func=cmd_capture)
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    return args.func(args)

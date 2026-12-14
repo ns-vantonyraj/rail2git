@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.rail2git/
+
+# internal migration plan — kept locally, never published
+docs/plan.md
