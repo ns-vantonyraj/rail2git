@@ -34,6 +34,16 @@ _FRONTMATTER = re.compile(r"^(---\n)(.*?)(\n---\n?)", re.S)
 
 DEFAULT_KEEP = 30
 
+# A run entry keeps JUnit's own word for what happened, which distinguishes an
+# assertion failure from a test that could not run (a broken fixture, a vault
+# timeout). The summary uses the spec's four-value vocabulary, where anything
+# that did not pass is not green either way.
+_PUBLIC_RESULT = {"error": "failed"}
+
+
+def public_result(result: str) -> str:
+    return _PUBLIC_RESULT.get(result, result)
+
 
 def leaf_name(name: str) -> str:
     """Reduce a test id to its leaf, comparable across frameworks."""
@@ -92,6 +102,37 @@ def _status_path(specs_root: str | Path, tc_id: str) -> Path:
     return Path(specs_root) / "_status" / f"{tc_id}.json"
 
 
+def summarise(data: dict) -> dict:
+    """Recompute the headline fields from the run window.
+
+    Derived from ``runs`` rather than trusted from disk, so a rollup repairs a
+    status file written by an older version of this module.
+    """
+    runs = data.get("runs") or []
+    if not runs:
+        return data
+    failures = sum(1 for r in runs if r["result"] in ("failed", "error"))
+    passes = sum(1 for r in runs if r["result"] == "passed")
+    consecutive = 0
+    for r in reversed(runs):
+        if r["result"] in ("failed", "error"):
+            consecutive += 1
+        else:
+            break
+
+    data["last_result"] = public_result(runs[-1]["result"])
+    data["last_run_at"] = runs[-1]["at"]
+    data["last_duration_sec"] = runs[-1]["duration"]
+    data["consecutive_failures"] = consecutive
+    # Flakiness is a *mixed* window: a test that has only ever failed is
+    # broken, not flaky, and one failure out of one run says nothing.
+    data["flakiness_score"] = (
+        round(failures / len(runs), 3) if (passes and failures) else 0.0
+    )
+    data["window"] = {"runs": len(runs), "failures": failures, "since": runs[0]["at"][:10]}
+    return data
+
+
 def record(
     specs_root: str | Path,
     tc_id: str,
@@ -124,22 +165,7 @@ def record(
 
     data["runs"].append(entry)
     data["runs"] = data["runs"][-keep:]
-
-    runs = data["runs"]
-    failures = sum(1 for r in runs if r["result"] in ("failed", "error"))
-    consecutive = 0
-    for r in reversed(runs):
-        if r["result"] in ("failed", "error"):
-            consecutive += 1
-        else:
-            break
-
-    data["last_result"] = runs[-1]["result"]
-    data["last_run_at"] = runs[-1]["at"]
-    data["last_duration_sec"] = runs[-1]["duration"]
-    data["consecutive_failures"] = consecutive
-    data["flakiness_score"] = round(failures / len(runs), 3) if runs else 0.0
-    data["window"] = {"runs": len(runs), "failures": failures, "since": runs[0]["at"][:10]}
+    summarise(data)
 
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     return path
@@ -196,6 +222,7 @@ def ingest(
 
 def runtime_block(status: dict) -> dict:
     """Turn a rolled-up status file into the spec's ``runtime:`` mapping."""
+    summarise(status)
     runs = status.get("runs") or []
     window = status.get("window") or {}
     last_pass = next(
@@ -206,7 +233,9 @@ def runtime_block(status: dict) -> dict:
     if last_pass:
         block["verified_commit"] = last_pass["commit"]
     block["last_run_at"] = status.get("last_run_at", "")
-    block["last_result"] = status.get("last_result", "not-run")
+    # Defensive: status files written before the mapping existed still say
+    # "error", and a rollup must not put that into a spec.
+    block["last_result"] = public_result(status.get("last_result", "not-run"))
     block["last_duration_sec"] = status.get("last_duration_sec", 0)
     block["consecutive_failures"] = status.get("consecutive_failures", 0)
     block["flakiness_score"] = status.get("flakiness_score", 0.0)

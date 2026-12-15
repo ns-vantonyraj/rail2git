@@ -14,14 +14,16 @@ from pathlib import Path
 
 from rail2git import render, spec
 from rail2git.indexer import scan_repo
-from rail2git.junit import parse_junit
+from rail2git.junit import TestRun, parse_junit
 from rail2git.model import TestRailCase
 from rail2git.runtime import (
     case_to_spec,
     dangling_refs,
     ingest,
     match_runs,
+    record,
     rollup,
+    runtime_block,
 )
 
 FIXTURE_REPO = Path(__file__).parent / "fixtures" / "repo"
@@ -189,6 +191,70 @@ class DanglingRefTest(unittest.TestCase):
             problems = dangling_refs(root, index)
         self.assertEqual(len(problems), 1)
         self.assertEqual(problems[0][1]["path"], "nope/missing.py")
+
+
+class ErroredRunTest(unittest.TestCase):
+    """A test that could not run is "error" in JUnit and not green in the store.
+
+    The schema allows passed | failed | skipped | not-run, so the summary maps
+    it; the per-run entry keeps JUnit's word, and the message says why.
+    """
+
+    def test_run_entry_keeps_error_but_the_summary_says_failed(self) -> None:
+        run = TestRun(
+            classname="pkg.mod.Thing",
+            name="test_setup",
+            duration=0.5,
+            result="error",
+            message="Could not retrieve secret from the vault",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            record(root, "TC-2000", run, commit="abc1234", at="2026-12-15T00:00:00Z")
+            status = json.loads((root / "_status" / "TC-2000.json").read_text())
+
+        self.assertEqual(status["runs"][0]["result"], "error")
+        self.assertEqual(status["last_result"], "failed")
+        self.assertEqual(status["consecutive_failures"], 1)
+        self.assertEqual(runtime_block(status)["last_result"], "failed")
+
+    def test_a_status_file_written_before_the_mapping_still_rolls_up(self) -> None:
+        status = {"last_result": "error", "last_run_at": "", "last_duration_sec": 0}
+        self.assertEqual(runtime_block(status)["last_result"], "failed")
+
+
+class FlakinessTest(unittest.TestCase):
+    """Only a mixed window is flaky. Consistently failing is broken, not flaky."""
+
+    def status(self, *results: str) -> dict:
+        return {
+            "runs": [
+                {
+                    "at": f"2026-12-{15 + i:02d}T00:00:00Z",
+                    "commit": "abc",
+                    "result": r,
+                    "duration": 1.0,
+                }
+                for i, r in enumerate(results)
+            ]
+        }
+
+    def test_one_failure_is_not_flakiness(self) -> None:
+        self.assertEqual(runtime_block(self.status("failed"))["flakiness_score"], 0.0)
+
+    def test_always_failing_is_not_flakiness(self) -> None:
+        self.assertEqual(
+            runtime_block(self.status("failed", "failed", "failed"))["flakiness_score"], 0.0
+        )
+
+    def test_a_mixed_window_measures_the_failure_rate(self) -> None:
+        block = runtime_block(self.status("passed", "failed", "passed", "failed"))
+        self.assertEqual(block["flakiness_score"], 0.5)
+
+    def test_an_error_counts_as_a_failure_in_a_mixed_window(self) -> None:
+        block = runtime_block(self.status("passed", "error"))
+        self.assertEqual(block["flakiness_score"], 0.5)
+        self.assertEqual(block["window"]["failures"], 1)
 
 
 if __name__ == "__main__":
