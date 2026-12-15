@@ -32,6 +32,8 @@ from .indexer import merge, scan_repo, write_index
 from .junit import parse_many
 from .ownership import apply_ownership, load_families, plan_ownership
 from .reconcile import reconcile, write_report
+from .select import describe as describe_specs
+from .select import load_specs, node_ids, paths as test_paths, select as select_specs
 from .runtime import dangling_refs, ingest, match_runs, rollup
 from .snapshot import load_snapshot
 from .spec import load_schema, validate_document
@@ -512,6 +514,52 @@ def cmd_bind(args: argparse.Namespace) -> int:
     return 0
 
 
+def _split(value: str) -> tuple[str, ...]:
+    return tuple(part.strip() for part in (value or "").split(",") if part.strip())
+
+
+def cmd_select(args: argparse.Namespace) -> int:
+    root = Path(args.specs)
+    if not root.is_dir():
+        print(f"error: {root} is not a directory", file=sys.stderr)
+        return 2
+
+    rows = load_specs(root)
+    selected = select_specs(
+        rows,
+        priorities=_split(args.priority),
+        components=_split(args.component),
+        statuses=_split(args.status),
+        features=_split(args.feature),
+        bound_only=not args.unbound,
+        unbound_only=args.unbound,
+    )
+
+    if args.unbound or args.format == "tsv":
+        lines = describe_specs(selected)
+    elif args.format == "paths":
+        lines = test_paths(selected)
+    else:
+        lines = node_ids(selected)
+
+    if args.out:
+        Path(args.out).write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    else:
+        for line in lines:
+            print(line)
+
+    # Diagnostics go to stderr so stdout stays pipeable into pytest.
+    kind = "specs" if args.unbound else "tests"
+    print(f"specs matched: {len(selected)}  {kind}: {len(lines)}", file=sys.stderr)
+    if not lines:
+        print(
+            "nothing selected — guard the runner (`test -s selected.txt`) so an empty "
+            "list does not turn into 'run everything'",
+            file=sys.stderr,
+        )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="rail2git", description="Git-native test management.")
     parser.add_argument("--version", action="version", version=f"rail2git {__version__}")
@@ -649,6 +697,26 @@ def build_parser() -> argparse.ArgumentParser:
     bnd.add_argument("--specs", default=".", help="root of the spec tree")
     bnd.add_argument("--apply", action="store_true", help="write the files")
     bnd.set_defaults(func=cmd_bind)
+
+    sel = sub.add_parser("select", help="pick the tests to run from what the specs declare")
+    sel.add_argument("--specs", default=".", help="root of the spec tree")
+    sel.add_argument("--priority", default="", help="comma-separated, e.g. P0,P1")
+    sel.add_argument("--component", default="", help="comma-separated exact match")
+    sel.add_argument("--feature", default="", help="comma-separated substring match")
+    sel.add_argument("--status", default="", help="comma-separated, e.g. automated")
+    sel.add_argument(
+        "--unbound",
+        action="store_true",
+        help="list the specs that match but have no bound test, instead of the tests",
+    )
+    sel.add_argument(
+        "--format",
+        choices=("pytest", "paths", "tsv"),
+        default="pytest",
+        help="node ids (default), unique file paths, or a per-spec TSV",
+    )
+    sel.add_argument("--out", default=None, help="write the selection here instead of stdout")
+    sel.set_defaults(func=cmd_select)
 
     return parser
 

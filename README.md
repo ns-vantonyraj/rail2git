@@ -36,6 +36,10 @@ rail2git triage     --snapshot snapshot.json --mapping DIR/mapping.json \
   --rules ../test-specs/_meta/triage.yaml --apply
 rail2git bind       --mapping DIR/mapping.json --specs ../test-specs --apply
 rail2git refresh    --snapshot snapshot.json --specs ../test-specs --apply
+
+# In CI: choose what to run from what the specs declare.
+rail2git select --specs ../test-specs --component looker-events --priority P1 > selected.txt
+rail2git select --specs ../test-specs --priority P0 --unbound   # the specs with no test
 ```
 
 `bind` writes the tests that automate a case into `automation.test_refs`, from
