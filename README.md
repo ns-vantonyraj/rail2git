@@ -36,6 +36,8 @@ rail2git triage     --snapshot snapshot.json --mapping DIR/mapping.json \
   --rules ../test-specs/_meta/triage.yaml --apply
 rail2git bind       --mapping DIR/mapping.json --specs ../test-specs --apply
 rail2git refresh    --snapshot snapshot.json --specs ../test-specs --apply
+rail2git supersede  --specs ../test-specs --from C2462394 --into TC-2083 --apply
+  # retire a duplicate: deprecated + superseded_by, or just the link if already deprecated
 
 # In CI: choose what to run from what the specs declare.
 rail2git select --specs ../test-specs --component looker-events --priority P1 > selected.txt

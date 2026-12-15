@@ -28,6 +28,7 @@ from .capture import build as build_snapshot
 from .capture import load_cases, load_sections, write_snapshot
 from .dedup import find_clusters, write_report as write_dedup_report
 from .duplicates import find_groups, summarise, write_report as write_duplicates_report
+from .supersede import apply_supersede, plan_supersede
 from .indexer import merge, scan_repo, write_index
 from .junit import parse_many
 from .ownership import apply_ownership, load_families, plan_ownership
@@ -463,6 +464,42 @@ def cmd_duplicates(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_supersede(args: argparse.Namespace) -> int:
+    root = Path(args.specs)
+    if not root.is_dir():
+        print(f"error: {root} is not a directory", file=sys.stderr)
+        return 2
+
+    try:
+        results, missing = plan_supersede(
+            root,
+            case_ids=args.from_case,
+            survivor_tc=args.into,
+            since=args.since or "",
+            reason=args.reason or "",
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    for result in results:
+        before = "already deprecated" if result.was_deprecated else "live"
+        print(f"  {result.case_id} ({before}) -> {result.survivor_tc}  {result.path.name}")
+    if missing:
+        print(f"error: no spec claims {', '.join(missing)}", file=sys.stderr)
+        return 2
+    if not results:
+        print("error: nothing to supersede", file=sys.stderr)
+        return 2
+
+    if not args.apply:
+        print("\ndry run — re-run with --apply to write")
+        return 0
+
+    print(f"\nretired {apply_supersede(results)} spec(s) into {args.into}")
+    return 0
+
+
 def cmd_refresh(args: argparse.Namespace) -> int:
     root = Path(args.specs)
     if not root.is_dir():
@@ -685,6 +722,24 @@ def build_parser() -> argparse.ArgumentParser:
     dup.add_argument("--specs", default=".", help="root of the spec tree")
     dup.add_argument("--out", default=None, help="write the review markdown here")
     dup.set_defaults(func=cmd_duplicates)
+
+    sup = sub.add_parser(
+        "supersede", help="retire duplicate specs into the one that survives"
+    )
+    sup.add_argument("--specs", default=".", help="root of the spec tree")
+    sup.add_argument(
+        "--from",
+        dest="from_case",
+        action="append",
+        required=True,
+        metavar="CASE_ID",
+        help="TestRail case id to retire (repeatable)",
+    )
+    sup.add_argument("--into", required=True, metavar="TC_ID", help="the survivor, e.g. TC-2083")
+    sup.add_argument("--since", default="", help="date the retirement takes effect (default: today)")
+    sup.add_argument("--reason", default="", help="why it was retired (default: duplicate of TC_X)")
+    sup.add_argument("--apply", action="store_true", help="write the files")
+    sup.set_defaults(func=cmd_supersede)
 
     ref = sub.add_parser("refresh", help="re-render spec bodies from the capture")
     ref.add_argument("--snapshot", required=True, help="the capture the specs came from")
