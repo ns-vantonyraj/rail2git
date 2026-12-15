@@ -13,5 +13,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e .
-      - run: python -m unittest discover -s tests -v
+      - run: pip install -e ".[dev]"
+      # pytest, not unittest discover: the suite mixes TestCase classes with
+      # plain test functions, and unittest silently skips the latter (59 of 143
+      # tests were not running until this changed).
+      - run: python -m pytest -q
