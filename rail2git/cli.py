@@ -370,8 +370,13 @@ def cmd_ownership(args: argparse.Namespace) -> int:
         return 2
 
     if not args.apply:
+        by_key = {family.key: family for family in families}
         for path, key, old, new in plan.updates[:10]:
-            print(f"  {path.name}: {old or '(none)'} -> {new}  [{key}]")
+            if args.components:
+                change = f"component -> {by_key[key].component}"
+            else:
+                change = f"{old or '(none)'} -> {new}"
+            print(f"  {path.name}: {change}  [{key}]")
         if len(plan.updates) > 10:
             print(f"  ... and {len(plan.updates) - 10} more")
         print("\ndry run — re-run with --apply to write")
