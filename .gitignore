@@ -10,3 +10,6 @@ dist/
 
 # internal migration plan — kept locally, never published
 docs/plan.md
+
+# hackathon deck — internal, kept locally, never published
+docs/hackathon/
