@@ -27,6 +27,7 @@ from .reconcile import reconcile, write_report
 from .runtime import dangling_refs, ingest, match_runs, rollup
 from .snapshot import load_snapshot
 from .spec import load_schema, validate_document
+from .triage import apply_triage, coverage_gap_ids, load_rules, plan_triage
 
 _ID_IN_NAME = re.compile(r"^TC-(\d+)(?:-|$)")
 
@@ -381,6 +382,46 @@ def cmd_ownership(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_triage(args: argparse.Namespace) -> int:
+    root = Path(args.specs)
+    if not root.is_dir():
+        print(f"error: {root} is not a directory", file=sys.stderr)
+        return 2
+
+    rules = load_rules(args.rules)
+    snapshot = load_snapshot(args.snapshot)
+    gap = coverage_gap_ids(args.mapping)
+    plan = plan_triage(root, snapshot.cases, gap, rules)
+
+    print(
+        f"coverage-gap cases: {len(gap)}  change {plan.total}  "
+        f"no spec found {len(plan.unmatched_specs)}"
+    )
+    for name, count in sorted(plan.by_rule.items(), key=lambda kv: -kv[1]):
+        print(f"  {name:<34} {count:>5}")
+
+    if plan.unmatched_specs:
+        print(
+            f"\nerror: {len(plan.unmatched_specs)} gap case(s) have no spec claiming them",
+            file=sys.stderr,
+        )
+        for case_id in plan.unmatched_specs[:10]:
+            print(f"  {case_id}", file=sys.stderr)
+        return 2
+
+    if not args.apply:
+        for path, rule_name, action, case_id in plan.changes[:8]:
+            print(f"  {case_id} {action:<10} [{rule_name}] {path.name}")
+        if plan.total > 8:
+            print(f"  ... and {plan.total - 8} more")
+        print("\ndry run — re-run with --apply to write")
+        return 0
+
+    written = apply_triage(plan, rules, snapshot.cases)
+    print(f"\nwrote {written} spec(s)")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="rail2git", description="Git-native test management.")
     parser.add_argument("--version", action="version", version=f"rail2git {__version__}")
@@ -492,6 +533,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     own.add_argument("--apply", action="store_true", help="write the files")
     own.set_defaults(func=cmd_ownership)
+
+    tri = sub.add_parser("triage", help="apply _meta/triage.yaml to coverage-gap cases")
+    tri.add_argument("--specs", default=".", help="root of the spec tree")
+    tri.add_argument("--snapshot", required=True, help="the capture the specs came from")
+    tri.add_argument("--mapping", required=True, help="mapping.json from `rail2git reconcile`")
+    tri.add_argument("--rules", required=True, help="path to _meta/triage.yaml")
+    tri.add_argument("--apply", action="store_true", help="write the files")
+    tri.set_defaults(func=cmd_triage)
 
     return parser
 
