@@ -82,6 +82,22 @@ def _wanted(value: str, wanted: Sequence[str], *, contains: bool) -> bool:
     return False
 
 
+def store_is_multi(rows: Iterable[SpecRow]) -> bool:
+    """Does this store know about more than one repo?
+
+    A reference carries ``repo`` only when an import spanned several repos, so
+    one qualified ref anywhere means the store is multi-repo — and an
+    unqualified ref in it is stale rather than universal.
+    """
+    return any(ref.get("repo") for row in rows for ref in row.refs)
+
+
+def _matching_refs(row: SpecRow, repos: Sequence[str], multi: bool) -> list[dict[str, str]]:
+    if not repos or not multi:
+        return list(row.refs)
+    return [ref for ref in row.refs if ref.get("repo") in repos]
+
+
 def select(
     rows: Iterable[SpecRow],
     *,
@@ -89,8 +105,10 @@ def select(
     components: Sequence[str] = (),
     features: Sequence[str] = (),
     statuses: Sequence[str] = (),
+    repos: Sequence[str] = (),
     bound_only: bool = True,
     unbound_only: bool = False,
+    multi: bool | None = None,
 ) -> list[SpecRow]:
     """Filter by the spec's own metadata. Feature matches on substring.
 
@@ -98,7 +116,13 @@ def select(
     data collections cloud firewall events a.k.a CFW events"), so requiring an
     exact match would make the flag unusable. Component, priority and status
     are short controlled vocabularies and match exactly.
+
+    ``repos`` keeps only the specs that bind a test in one of those repos, so
+    each repo's CI can select for itself without seeing the other's node ids.
     """
+    rows = list(rows)
+    if multi is None:
+        multi = store_is_multi(rows)
     selected: list[SpecRow] = []
     for row in rows:
         if not _wanted(row.priority, priorities, contains=False):
@@ -109,6 +133,8 @@ def select(
             continue
         if not _wanted(row.feature, features, contains=True):
             continue
+        if repos and not _matching_refs(row, repos, multi):
+            continue
         if unbound_only and row.bound:
             continue
         if bound_only and not unbound_only and not row.bound:
@@ -117,16 +143,24 @@ def select(
     return selected
 
 
-def node_ids(rows: Iterable[SpecRow]) -> list[str]:
+def node_ids(
+    rows: Iterable[SpecRow],
+    repos: Sequence[str] = (),
+    multi: bool | None = None,
+) -> list[str]:
     """Test node ids, deduplicated, in spec order.
 
     Two specs can name the same test (a case split across two documents); that
-    should run once.
+    should run once. ``repos`` drops refs that belong to another repo, so the
+    ids printed are runnable in the repo whose CI asked.
     """
+    rows = list(rows)
+    if multi is None:
+        multi = store_is_multi(rows)
     seen: set[str] = set()
     ids: list[str] = []
     for row in rows:
-        for ref in row.refs:
+        for ref in _matching_refs(row, repos, multi):
             path = str(ref.get("path") or "")
             name = str(ref.get("name") or "")
             if not path:

@@ -189,11 +189,26 @@ class PlannedSpec:
     tc_id: str
     path: Path  # relative to the spec root
     document: str
+    root: str = ""  # which destination store, when an import has several
 
 
-def test_refs(tests: Sequence[AutomatedTest]) -> tuple[dict[str, str], ...]:
-    """Render indexer records into the schema's ``automation.test_refs`` shape."""
-    return tuple({"path": test.path, "name": test.name} for test in tests)
+def test_refs(
+    tests: Sequence[AutomatedTest],
+    *,
+    include_repo: bool = False,
+) -> tuple[dict[str, str], ...]:
+    """Render indexer records into the schema's ``automation.test_refs`` shape.
+
+    ``repo`` is written only when the import covers more than one repository:
+    a single-repo store would be paying for a disambiguation it never needs.
+    """
+    refs = []
+    for test in tests:
+        ref = {"path": test.path, "name": test.name}
+        if include_repo and test.repo:
+            ref["repo"] = test.repo
+        refs.append(ref)
+    return tuple(refs)
 
 
 @dataclass
@@ -223,6 +238,9 @@ def plan_import(
     feature_override: str | None = None,
     limit: int | None = None,
     index: IndexResult | None = None,
+    specs_roots: dict[str, Path] | None = None,
+    home: str = "",
+    template: str | None = None,
 ) -> ImportPlan:
     """Plan one import.
 
@@ -230,9 +248,26 @@ def plan_import(
     the tests that bind it. Without it, import falls back to TestRail's own flags
     — which is only appropriate for a smoke import of a suite whose code you have
     not indexed yet.
+
+    ``specs_roots`` maps destination name -> spec root, for the model where the
+    specs live inside the automation repos. Each case then goes to the repo that
+    owns most of its tests, and cases with no test go to ``home``. Without it,
+    every spec lands under ``specs_root`` exactly as before.
     """
-    specs_root = Path(specs_root)
-    already = existing_covers(specs_root)
+    roots = {name: Path(root) for name, root in (specs_roots or {"": Path(specs_root)}).items()}
+    if "" in roots:
+        home = home or ""
+    else:
+        home = home or next(iter(roots))
+    if home not in roots:
+        raise ValueError(f"home store {home!r} is not one of {sorted(roots)}")
+
+    already: dict[str, Path] = {}
+    used: set[int] = set()
+    for root in roots.values():
+        for case_id, spec_path in existing_covers(root).items():
+            already.setdefault(case_id, spec_path)
+        used |= used_ids(root)
     bound_by_case = index.by_case() if index is not None else {}
 
     pending: list[TestRailCase] = []
@@ -246,8 +281,9 @@ def plan_import(
     if limit is not None:
         pending = pending[:limit]
 
-    numbers = allocate(product, used_ids(specs_root), len(pending))
+    numbers = allocate(product, used, len(pending))
     features = feature_folders(snapshot.cases)
+    multi_repo = index is not None and len(index.repo_names) > 1
     for case, number in zip(pending, numbers):
         tc_id = f"TC-{number}"
         feature = feature_override or features.get(case.tr_id, "General")
@@ -258,6 +294,7 @@ def plan_import(
             / f"{tc_id}-{slugify(title)}.md"
         )
         bound_tests = bound_by_case.get(case.tr_id, [])
+        destination = _destination(bound_tests, home, roots) if specs_roots else home
         if index is not None:
             if bound_tests:
                 status = "automated"
@@ -282,11 +319,37 @@ def plan_import(
             not_automatable_reason=not_automatable_reason(case),
             covers=(case.tr_id,),
             jira=[{"id": key, "type": "plan"} for key in case.jira_keys],
-            test_refs=test_refs(bound_tests),
+            test_refs=test_refs(bound_tests, include_repo=multi_repo),
+            body_template=template,
         )
-        plan.create.append(PlannedSpec(case=case, tc_id=tc_id, path=relative, document=document))
+        plan.create.append(
+            PlannedSpec(
+                case=case,
+                tc_id=tc_id,
+                path=relative,
+                document=document,
+                root=destination,
+            )
+        )
 
     return plan
+
+
+def _destination(
+    tests: Sequence[AutomatedTest],
+    home: str,
+    roots: dict[str, Path],
+) -> str:
+    """The store a spec belongs to: wherever most of its tests live.
+
+    Ties go to the alphabetically first repo so two runs over the same input
+    cannot disagree, and a repo that has no store configured falls back home.
+    """
+    counts = Counter(test.repo for test in tests if test.repo and test.repo in roots)
+    if not counts:
+        return home
+    top = max(counts.values())
+    return sorted(name for name, count in counts.items() if count == top)[0]
 
 
 def plan_refresh(
@@ -331,6 +394,8 @@ def apply_import(
     *,
     specs_root: str | Path,
     schema: dict[str, Any],
+    specs_roots: dict[str, Path] | None = None,
+    required: Sequence[str] | None = None,
 ) -> list[Path]:
     """Validate every rendered document, then write them all.
 
@@ -339,13 +404,17 @@ def apply_import(
     """
     errors: list[str] = []
     for item in plan.create:
-        errors.extend(validate_text(item.document, schema, label=str(item.path)))
+        errors.extend(
+            validate_text(item.document, schema, label=str(item.path), required=required)
+        )
     if errors:
         raise ImportAborted(errors)
 
-    root = Path(specs_root)
+    roots = {name: Path(root) for name, root in (specs_roots or {"": Path(specs_root)}).items()}
+    fallback = roots.get("") or next(iter(roots.values()))
     written: list[Path] = []
     for item in plan.create:
+        root = roots.get(item.root, fallback)
         target = root / item.path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(item.document, encoding="utf-8")

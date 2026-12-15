@@ -37,7 +37,7 @@ from .select import describe as describe_specs
 from .select import load_specs, node_ids, paths as test_paths, select as select_specs
 from .runtime import dangling_refs, ingest, match_runs, rollup
 from .snapshot import load_snapshot
-from .spec import load_schema, validate_document
+from .spec import load_schema, required_sections, required_sections_from, validate_document
 from .triage import apply_triage, coverage_gap_ids, load_rules, plan_triage
 
 _ID_IN_NAME = re.compile(r"^TC-(\d+)(?:-|$)")
@@ -55,10 +55,11 @@ def cmd_validate(args: argparse.Namespace) -> int:
         print(f"error: no TC-*.md files under {root}", file=sys.stderr)
         return 2
 
+    required = required_sections(root)
     errors: list[str] = []
     holders: dict[int, list[Path]] = {}
     for path in paths:
-        errors.extend(validate_document(path, schema))
+        errors.extend(validate_document(path, schema, required))
         match = _ID_IN_NAME.match(path.name)
         if match:
             holders.setdefault(int(match.group(1)), []).append(path)
@@ -98,6 +99,27 @@ def cmd_ids(args: argparse.Namespace) -> int:
     return 0
 
 
+def _import_destinations(args: argparse.Namespace) -> tuple[dict[str, Path], str, dict[str, Path] | None]:
+    """Where the specs go.
+
+    Naming ``--specs`` means that store, and every spec lands in it — the
+    classic single-store layout. Omitting it means ``follow``: each spec is
+    written into the repo that owns its test, under ``<repo>/specs``, so the
+    case and the automation are reviewed in one place.
+    """
+    mode = args.specs_mode or ("primary" if args.specs else "follow")
+    if mode == "primary":
+        return {"": Path(args.specs or ".")}, "", None
+
+    if not args.repo:
+        raise ValueError("--specs-mode follow needs at least one --repo to write into")
+    roots = {Path(repo).resolve().name: Path(repo) / "specs" for repo in args.repo}
+    home = args.home_repo or Path(args.repo[0]).resolve().name
+    if home not in roots:
+        raise ValueError(f"--home-repo {home!r} is not one of {sorted(roots)}")
+    return roots, home, roots
+
+
 def cmd_import(args: argparse.Namespace) -> int:
     products = load_products(args.meta)
     product = products.get(args.product)
@@ -122,13 +144,26 @@ def cmd_import(args: argparse.Namespace) -> int:
 
     index = merge([scan_repo(path) for path in args.repo]) if args.repo else None
 
+    try:
+        roots, home, specs_roots = _import_destinations(args)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    template = None
+    if args.template:
+        template = Path(args.template).read_text(encoding="utf-8")
+
     plan = plan_import(
         snapshot,
-        specs_root=args.specs,
+        specs_root=next(iter(roots.values())),
         product=product,
         feature_override=args.feature,
         limit=args.limit,
         index=index,
+        specs_roots=specs_roots,
+        home=home,
+        template=template,
     )
 
     print(
@@ -137,11 +172,16 @@ def cmd_import(args: argparse.Namespace) -> int:
     )
     if index is not None:
         print(f"indexed: {len(index.tests)} test(s) across {len(args.repo)} repo(s)")
+    if specs_roots:
+        for name, root in roots.items():
+            count = sum(1 for item in plan.create if item.root == name)
+            print(f"store {name}{' (home)' if name == home else ''}: {count} spec(s) under {root}")
     print(f"cases {len(snapshot)} -> create {plan.creates}, skip {plan.skips}")
     for tr_id, reason in plan.skipped:
         print(f"  skip {tr_id}: {reason}")
     for item in plan.create[:10]:
-        print(f"  {item.tc_id} <- {item.case.tr_id}  {item.path}")
+        where = f"[{item.root}] " if specs_roots else ""
+        print(f"  {where}{item.tc_id} <- {item.case.tr_id}  {item.path}")
     if plan.creates > 10:
         print(f"  ... and {plan.creates - 10} more")
 
@@ -164,14 +204,31 @@ def cmd_import(args: argparse.Namespace) -> int:
         return 0
 
     try:
-        written = apply_import(plan, specs_root=args.specs, schema=load_schema(args.schema))
+        written = apply_import(
+            plan,
+            specs_root=next(iter(roots.values())),
+            schema=load_schema(args.schema),
+            specs_roots=specs_roots,
+            required=required_sections_from(template) if template else None,
+        )
     except ImportAborted as exc:
         for error in exc.errors:
             print(error, file=sys.stderr)
         print(f"aborted: {exc}", file=sys.stderr)
         return 1
 
-    print(f"\nwrote {len(written)} spec(s) under {args.specs}")
+    if template:
+        # Keep the template with the store: `validate` enforces the headings it
+        # declares, so CI and the next import agree on the shape of a body.
+        for root in set(roots.values()):
+            target = Path(root) / "_meta" / "spec-template.md"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(template, encoding="utf-8")
+
+    if specs_roots:
+        print(f"\nwrote {len(written)} spec(s) into {len(roots)} repo store(s)")
+    else:
+        print(f"\nwrote {len(written)} spec(s) under {args.specs}")
     return 0
 
 
@@ -562,12 +619,14 @@ def cmd_select(args: argparse.Namespace) -> int:
         return 2
 
     rows = load_specs(root)
+    repos = _split(args.repo)
     selected = select_specs(
         rows,
         priorities=_split(args.priority),
         components=_split(args.component),
         statuses=_split(args.status),
         features=_split(args.feature),
+        repos=repos,
         bound_only=not args.unbound,
         unbound_only=args.unbound,
     )
@@ -577,7 +636,7 @@ def cmd_select(args: argparse.Namespace) -> int:
     elif args.format == "paths":
         lines = test_paths(selected)
     else:
-        lines = node_ids(selected)
+        lines = node_ids(selected, repos)
 
     if args.out:
         Path(args.out).write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
@@ -625,7 +684,29 @@ def build_parser() -> argparse.ArgumentParser:
         help="render TestRail snapshot cases into specs (dry-run by default)",
     )
     imp.add_argument("--snapshot", required=True, help="path to a normalised snapshot JSON")
-    imp.add_argument("--specs", default=".", help="root of the spec tree")
+    imp.add_argument(
+        "--specs",
+        default=None,
+        help="root of the spec tree; naming it means every spec lands there. "
+        "Omit it to write each spec into the repo that owns its test.",
+    )
+    imp.add_argument(
+        "--specs-mode",
+        choices=("follow", "primary"),
+        default=None,
+        help="follow: specs go to the repo holding the test (default when --specs is omitted); "
+        "primary: everything under --specs (default when it is given)",
+    )
+    imp.add_argument(
+        "--home-repo",
+        default=None,
+        help="in follow mode, the repo that receives cases with no test (default: the first --repo)",
+    )
+    imp.add_argument(
+        "--template",
+        default=None,
+        help="Markdown body template using {{objective}}, {{steps}}, {{case_id}}…",
+    )
     imp.add_argument("--meta", required=True, help="path to _meta/products.yaml")
     imp.add_argument("--product", required=True, help="product slug")
     imp.add_argument(
@@ -767,6 +848,11 @@ def build_parser() -> argparse.ArgumentParser:
     sel.add_argument("--component", default="", help="comma-separated exact match")
     sel.add_argument("--feature", default="", help="comma-separated substring match")
     sel.add_argument("--status", default="", help="comma-separated, e.g. automated")
+    sel.add_argument(
+        "--repo",
+        default="",
+        help="comma-separated repo names; keeps only tests that live there (for a multi-repo store)",
+    )
     sel.add_argument(
         "--unbound",
         action="store_true",

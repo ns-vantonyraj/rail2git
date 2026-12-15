@@ -30,6 +30,12 @@ rail2git import --snapshot snapshot.json --specs ../test-specs \
   --meta ../test-specs/_meta/products.yaml --product advanced-analytics \
   --repo ../sample-repo --repo ../demo-repo                                 # dry run
 
+# One store, or specs beside the tests. Naming --specs means one store; leaving
+# it out writes each spec into the repo that owns its test, under <repo>/specs.
+rail2git import --snapshot snapshot.json --repo ../sample-repo --repo ../demo-repo \
+  --meta ../test-specs/_meta/products.yaml --product advanced-analytics \
+  [--specs-mode follow|primary] [--home-repo sample-repo] [--template body.md]
+
 # After import, these edit the store in place. All dry-run by default.
 rail2git ownership  --specs ../test-specs --owners ../test-specs/_meta/owners.yaml --apply
 rail2git triage     --snapshot snapshot.json --mapping DIR/mapping.json \
@@ -42,6 +48,7 @@ rail2git supersede  --specs ../test-specs --from C2462394 --into TC-2083 --apply
 # In CI: choose what to run from what the specs declare.
 rail2git select --specs ../test-specs --component looker-events --priority P1 > selected.txt
 rail2git select --specs ../test-specs --priority P0 --unbound   # the specs with no test
+rail2git select --specs ../test-specs --repo demo-repo --priority P1   # multi-repo store
 ```
 
 `bind` writes the tests that automate a case into `automation.test_refs`, from
@@ -53,6 +60,14 @@ an existing store without losing owners, components, tags or deprecations.
 Pass `--repo` for every repo that might hold a binding. With an index, `automated`
 means *a test binds this case* — TestRail's own flags no longer earn the word, and
 any case flagged automated but unbound is imported as `manual-backlog` and reported.
+
+With more than one repo, each `test_refs` entry gains a `repo` key, and `select
+--repo NAME` emits only that repo's node ids. One repo stays unqualified, so a
+single-repo store never pays for a disambiguation it does not need.
+
+`--template` replaces the Markdown body (`{{objective}}`, `{{steps}}`,
+`{{preconditions}}`, `{{expected}}`, `{{notes}}`, `{{title}}`, `{{case_id}}`);
+the frontmatter stays canonical, because that is what the schema validates.
 
 `import` is dry-run by default. It validates every rendered document *before*
 writing any of them, refuses a snapshot whose suite does not belong to the

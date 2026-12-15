@@ -123,6 +123,11 @@
             "properties": {
               "path": { "type": "string", "minLength": 1 },
               "name": { "type": "string", "minLength": 1 },
+              "repo": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Indexed repository this test lives in. Present only when the import indexed more than one repo, so single-repo stores stay unqualified."
+              },
               "fingerprint": {
                 "type": "string",
                 "pattern": "^sha256:[a-f0-9]{12,64}$",

@@ -33,19 +33,33 @@ def _ref(test_id: str) -> dict[str, str]:
     return {"path": path, "name": name or Path(path).name}
 
 
-def load_refs(mapping_path: str | Path) -> dict[str, list[dict[str, str]]]:
-    """case id -> the tests that bind it, deduplicated and order-stable."""
+def load_refs(
+    mapping_path: str | Path,
+    *,
+    include_repo: bool | None = None,
+) -> dict[str, list[dict[str, str]]]:
+    """case id -> the tests that bind it, deduplicated and order-stable.
+
+    ``repo`` is written onto each reference only when the mapping indexed more
+    than one repository — a single-repo store stays unqualified, so binding it
+    again does not churn every spec. Pass ``include_repo`` to override.
+    """
     data = json.loads(Path(mapping_path).read_text(encoding="utf-8"))
+    if include_repo is None:
+        include_repo = len(data.get("repos") or []) > 1
     refs: dict[str, list[dict[str, str]]] = {}
     for bucket in _BOUND_BUCKETS:
         for entry in data.get(bucket) or []:
             tests = entry.get("tests") or []
             if not tests:
                 continue
+            repos = entry.get("test_repos") or []
             for case_id in entry.get("tr_ids") or []:
                 bucket_refs = refs.setdefault(str(case_id), [])
-                for test_id in tests:
+                for index, test_id in enumerate(tests):
                     ref = _ref(str(test_id))
+                    if include_repo and index < len(repos) and repos[index]:
+                        ref["repo"] = str(repos[index])
                     if ref not in bucket_refs:
                         bucket_refs.append(ref)
     return refs

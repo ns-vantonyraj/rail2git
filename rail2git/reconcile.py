@@ -95,10 +95,17 @@ class ReconcileReport:
                 "confidence": entry.confidence,
                 "rationale": entry.rationale,
                 "tests": [f"{t.path}::{t.name}" for t in entry.automated_tests],
+                # Aligned with "tests"; bind uses it to qualify refs when the
+                # import covers more than one repository.
+                "test_repos": [t.repo for t in entry.automated_tests],
             }
+
+        bound = [*self.matched, *self.flag_updates, *self.duplicates]
+        repos = sorted({t.repo for e in bound for t in e.automated_tests if t.repo})
 
         return {
             "summary": self.summary(),
+            "repos": repos,
             "matched": [mapping(m) for m in self.matched],
             "flag_updates": [mapping(m) for m in self.flag_updates],
             "coverage_gap": [mapping(m) for m in self.coverage_gap],

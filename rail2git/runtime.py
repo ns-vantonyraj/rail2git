@@ -320,6 +320,7 @@ def dangling_refs(specs_root: str | Path, index: IndexResult) -> list[tuple[str,
     about a month.
     """
     known = {(test.path, test.name) for test in index.tests}
+    known_by_repo = {(test.repo, test.path, test.name) for test in index.tests if test.repo}
     problems: list[tuple[str, dict]] = []
     for path in sorted(Path(specs_root).rglob("TC-*.md")):
         try:
@@ -328,6 +329,9 @@ def dangling_refs(specs_root: str | Path, index: IndexResult) -> list[tuple[str,
             continue
         refs = ((frontmatter.get("automation") or {}).get("test_refs")) or []
         for ref in refs:
-            if (ref.get("path"), ref.get("name")) not in known:
+            key = (ref.get("path"), ref.get("name"))
+            repo = ref.get("repo")
+            resolved = (repo, key[0], key[1]) in known_by_repo if repo else key in known
+            if not resolved:
                 problems.append((str(path), ref))
     return problems

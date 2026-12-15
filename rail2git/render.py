@@ -7,6 +7,7 @@ one-line diff, not a reordered block that a human has to re-read in full.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Sequence
 
 import yaml
@@ -108,36 +109,78 @@ def _cell(text: str) -> str:
     return cleaned or "—"
 
 
-def render_body(case: TestRailCase) -> str:
-    lines: list[str] = ["## Objective", "", case.objective.strip() or case.title, ""]
-
-    lines += ["## Preconditions", ""]
+def body_sections(case: TestRailCase) -> dict[str, str]:
+    """The body's pieces, by name — the vocabulary a body template uses."""
     preconditions = [ln.strip() for ln in case.preconditions.splitlines() if ln.strip()]
-    lines += [f"- {ln}" for ln in preconditions] if preconditions else ["_None recorded in TestRail._"]
-
-    lines += ["", "## Test Data", "", "```json", "{}", "```", "", "## Steps", ""]
     if case.steps:
-        lines += ["| # | Action | Expected |", "|---|---|---|"]
+        steps = ["| # | Action | Expected |", "|---|---|---|"]
         for index, (action, expected) in enumerate(case.steps, start=1):
-            lines.append(f"| {index} | {_cell(action)} | {_cell(expected)} |")
+            steps.append(f"| {index} | {_cell(action)} | {_cell(expected)} |")
     else:
-        lines.append("_No steps recorded in TestRail._")
+        steps = ["_No steps recorded in TestRail._"]
 
-    lines += ["", "## Expected Results", ""]
     expected_results = [exp.strip() for _, exp in case.steps if exp.strip()]
-    lines += (
-        [f"- {exp}" for exp in expected_results]
-        if expected_results
-        else ["_Derived from the steps above._"]
-    )
-
-    lines += ["", "## Notes", "", f"Migrated from TestRail {case.tr_id}."]
+    notes = f"Migrated from TestRail {case.tr_id}."
     if case.section_path:
-        lines[-1] += f" Source section: {' > '.join(case.section_path)}."
-    return "\n".join(lines) + "\n"
+        notes += f" Source section: {' > '.join(case.section_path)}."
+
+    return {
+        "case_id": str(case.tr_id),
+        "title": case.title,
+        "objective": case.objective.strip() or case.title,
+        "preconditions": "\n".join(f"- {ln}" for ln in preconditions)
+        if preconditions
+        else "_None recorded in TestRail._",
+        "test_data": "```json\n{}\n```",
+        "steps": "\n".join(steps),
+        "expected": "\n".join(f"- {exp}" for exp in expected_results)
+        if expected_results
+        else "_Derived from the steps above._",
+        "notes": notes,
+    }
 
 
-def render_spec(case: TestRailCase, **kwargs: Any) -> str:
+_BODY_SECTIONS = (
+    ("objective", "## Objective"),
+    ("preconditions", "## Preconditions"),
+    ("test_data", "## Test Data"),
+    ("steps", "## Steps"),
+    ("expected", "## Expected Results"),
+    ("notes", "## Notes"),
+)
+
+def render_body(case: TestRailCase, template: str | None = None) -> str:
+    """The Markdown body, canonical unless ``template`` says otherwise.
+
+    A template is a Markdown file using ``{{objective}}``, ``{{steps}}`` and the
+    other keys from :func:`body_sections`. It controls the body only: the
+    frontmatter is what the schema validates, so letting a template rewrite it
+    would simply move the failure to validation time.
+    """
+    sections = body_sections(case)
+    if template is None:
+        blocks = [sections[key] for key, _ in _BODY_SECTIONS]
+        lines: list[str] = []
+        for (_, heading), block in zip(_BODY_SECTIONS, blocks):
+            lines += [heading, "", block, ""]
+        return "\n".join(lines[:-1]) + "\n"
+
+    unknown = sorted(set(re.findall(r"\{\{\s*(\w+)\s*\}\}", template)) - set(sections))
+    if unknown:
+        raise ValueError(
+            f"unknown placeholder(s) in template: {', '.join(unknown)}; "
+            f"available: {', '.join(sections)}"
+        )
+    filled = re.sub(r"\{\{\s*(\w+)\s*\}\}", lambda m: sections[m.group(1)], template)
+    return filled if filled.endswith("\n") else filled + "\n"
+
+
+def render_spec(
+    case: TestRailCase,
+    *,
+    body_template: str | None = None,
+    **kwargs: Any,
+) -> str:
     """Build a complete spec document (frontmatter + body).
 
     Keyword arguments are those of :func:`build_frontmatter`. ``title`` defaults
@@ -146,4 +189,4 @@ def render_spec(case: TestRailCase, **kwargs: Any) -> str:
     """
     kwargs.setdefault("title", case.title)
     frontmatter = build_frontmatter(**kwargs)
-    return f"---\n{dump_frontmatter(frontmatter)}\n---\n\n{render_body(case)}"
+    return f"---\n{dump_frontmatter(frontmatter)}\n---\n\n{render_body(case, body_template)}"

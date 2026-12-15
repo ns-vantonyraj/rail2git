@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import yaml
 
@@ -75,10 +75,35 @@ def schema_errors(frontmatter: dict[str, Any], schema: dict[str, Any]) -> list[s
     return errors
 
 
-def body_errors(body: str) -> list[str]:
+TEMPLATE_FILE = "_meta/spec-template.md"
+
+
+def required_sections_from(template: str) -> tuple[str, ...]:
+    """A template's own ``## `` headings are the store's contract."""
+    return tuple(
+        line.strip() for line in template.splitlines() if line.strip().startswith("## ")
+    )
+
+
+def store_template(spec_root: str | Path) -> str | None:
+    path = Path(spec_root) / TEMPLATE_FILE
+    return path.read_text(encoding="utf-8") if path.is_file() else None
+
+
+def required_sections(spec_root: str | Path) -> tuple[str, ...]:
+    """What this store requires of a body — its template's headings, or ours."""
+    template = store_template(spec_root)
+    if template is None:
+        return REQUIRED_BODY_SECTIONS
+    return required_sections_from(template)
+
+
+def body_errors(
+    body: str, required: Sequence[str] = REQUIRED_BODY_SECTIONS
+) -> list[str]:
     """Report missing required sections, plus sections that exist but are empty."""
     errors: list[str] = []
-    for section in REQUIRED_BODY_SECTIONS:
+    for section in required:
         if section not in body:
             errors.append(f"body: missing section {section!r}")
             continue
@@ -90,7 +115,12 @@ def body_errors(body: str) -> list[str]:
     return errors
 
 
-def validate_text(text: str, schema: dict[str, Any], label: str = "<document>") -> list[str]:
+def validate_text(
+    text: str,
+    schema: dict[str, Any],
+    label: str = "<document>",
+    required: Sequence[str] | None = None,
+) -> list[str]:
     """All errors for one document held in memory. Empty list == valid.
 
     Exists so the importer can validate a rendered spec *before* writing it —
@@ -100,8 +130,18 @@ def validate_text(text: str, schema: dict[str, Any], label: str = "<document>") 
         frontmatter, body = parse_document(text, label)
     except SpecError as exc:
         return [str(exc)]
-    return [f"{label}: {error}" for error in schema_errors(frontmatter, schema) + body_errors(body)]
+    return [
+        f"{label}: {error}"
+        for error in schema_errors(frontmatter, schema)
+        + body_errors(body, required if required is not None else REQUIRED_BODY_SECTIONS)
+    ]
 
 
-def validate_document(path: str | Path, schema: dict[str, Any]) -> list[str]:
-    return validate_text(Path(path).read_text(encoding="utf-8"), schema, label=str(path))
+def validate_document(
+    path: str | Path,
+    schema: dict[str, Any],
+    required: Sequence[str] | None = None,
+) -> list[str]:
+    return validate_text(
+        Path(path).read_text(encoding="utf-8"), schema, label=str(path), required=required
+    )

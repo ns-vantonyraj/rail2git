@@ -45,6 +45,7 @@ class AutomatedTest:
     http_calls: tuple[tuple[str, str], ...] = ()  # (method, path-template)
     selectors: tuple[str, ...] = ()
     owner: str = ""  # from CODEOWNERS
+    repo: str = ""  # indexed root's name; only meaningful when several were indexed
     line: int = 0
     # Legacy TestRail case ids this test binds, from an in-test annotation.
     # The binding lives in the code, not in the spec — see spec §5.

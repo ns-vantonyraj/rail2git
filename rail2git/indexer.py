@@ -86,6 +86,16 @@ class IndexResult:
     warnings: list[str] = field(default_factory=list)
     files_scanned: int = 0
 
+    @property
+    def repo_names(self) -> list[str]:
+        """Distinct repos this index covers, sorted.
+
+        Only in-test bindings know which repo a test lives in, so a repo with
+        no bindings is invisible here — which is fine: a reference can only
+        come from a test that carries a case id.
+        """
+        return sorted({test.repo for test in self.tests if test.repo})
+
     def by_case(self) -> dict[str, list[AutomatedTest]]:
         index: dict[str, list[AutomatedTest]] = {}
         for test in self.tests:
@@ -360,10 +370,14 @@ def scan_repo(root: str | Path) -> IndexResult:
         else:
             continue
 
-        owners = codeowners.owners_for(rel, rules)
-        if owners and before < len(result.tests):
+        added = result.tests[before:]
+        if added:
+            owners = codeowners.owners_for(rel, rules)
             # AutomatedTest is frozen, so attribute the tests this file just added.
-            result.tests[before:] = [replace(t, owner=owners[0]) for t in result.tests[before:]]
+            result.tests[before:] = [
+                replace(t, repo=root.name, owner=owners[0] if owners else t.owner)
+                for t in added
+            ]
     return result
 
 
