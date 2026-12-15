@@ -20,6 +20,7 @@ from .importer import ImportAborted, apply_import, plan_import
 from .capture import build as build_snapshot
 from .capture import load_cases, load_sections, write_snapshot
 from .dedup import find_clusters, write_report as write_dedup_report
+from .duplicates import find_groups, summarise, write_report as write_duplicates_report
 from .indexer import merge, scan_repo, write_index
 from .junit import parse_many
 from .ownership import apply_ownership, load_families, plan_ownership
@@ -427,6 +428,32 @@ def cmd_triage(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_duplicates(args: argparse.Namespace) -> int:
+    root = Path(args.specs)
+    if not root.is_dir():
+        print(f"error: {root} is not a directory", file=sys.stderr)
+        return 2
+
+    snapshot = load_snapshot(args.snapshot)
+    groups = find_groups(snapshot.cases, root)
+    counts = summarise(groups)
+    print(
+        f"groups: {len(groups)}  merge {counts['merge']}, "
+        f"distinct {counts['distinct']}, no-content {counts['no-content']}"
+    )
+    for group in groups[:8]:
+        print(f"  {group.verdict:<10} x{len(group.members)} [{group.section_label}] {group.title[:60]}")
+
+    if args.out:
+        path = write_duplicates_report(
+            groups, args.out, source=f"project {snapshot.project_id} / suite {snapshot.suite_id}"
+        )
+        print(f"\nwrote {path}")
+    else:
+        print("\npass --out to write the review document")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="rail2git", description="Git-native test management.")
     parser.add_argument("--version", action="version", version=f"rail2git {__version__}")
@@ -546,6 +573,12 @@ def build_parser() -> argparse.ArgumentParser:
     tri.add_argument("--rules", required=True, help="path to _meta/triage.yaml")
     tri.add_argument("--apply", action="store_true", help="write the files")
     tri.set_defaults(func=cmd_triage)
+
+    dup = sub.add_parser("duplicates", help="find specs sharing a title within a section")
+    dup.add_argument("--snapshot", required=True, help="the capture the specs came from")
+    dup.add_argument("--specs", default=".", help="root of the spec tree")
+    dup.add_argument("--out", default=None, help="write the review markdown here")
+    dup.set_defaults(func=cmd_duplicates)
 
     return parser
 
