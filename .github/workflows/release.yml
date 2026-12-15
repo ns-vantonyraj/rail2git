@@ -1,0 +1,41 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # A tag that cannot be installed is not a release. Test the tagged tree
+      # before publishing it.
+      - run: pip install -e ".[dev]"
+      - run: python -m pytest -q
+
+      - run: pip install build
+      - run: python -m build
+
+      - name: Verify the wheel carries the schema
+        run: |
+          python - <<'PY'
+          import zipfile, glob
+          wheel = glob.glob("dist/*.whl")[0]
+          names = zipfile.ZipFile(wheel).namelist()
+          assert any(n.endswith("schemas/test-spec.schema.json") for n in names), \
+              f"schema missing from {wheel}"
+          print("wheel:", wheel, "has the schema")
+          PY
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes --title "$GITHUB_REF_NAME"
