@@ -657,7 +657,15 @@ def build_parser() -> argparse.ArgumentParser:
     rec.set_defaults(func=cmd_reconcile)
 
     ing = sub.add_parser("ingest", help="record JUnit results into _status/ (dry-run by default)")
-    ing.add_argument("--junit", action="append", required=True, help="JUnit XML file (repeatable)")
+    # nargs="+" so a shell glob (--junit /tmp/junit/*/test-results.xml) works as
+    # written; action="extend" keeps --junit a --junit b working too.
+    ing.add_argument(
+        "--junit",
+        action="extend",
+        nargs="+",
+        required=True,
+        help="JUnit XML file(s): a folder of artifacts expands naturally",
+    )
     ing.add_argument("--specs", default=".", help="root of the spec tree")
     ing.add_argument("--repo", action="append", required=True, help="repository root to index (repeatable)")
     ing.add_argument("--commit", default="", help="commit sha these results belong to")
