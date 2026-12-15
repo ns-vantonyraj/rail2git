@@ -22,6 +22,7 @@ from .capture import load_cases, load_sections, write_snapshot
 from .dedup import find_clusters, write_report as write_dedup_report
 from .indexer import merge, scan_repo, write_index
 from .junit import parse_many
+from .ownership import apply_ownership, load_families, plan_ownership
 from .reconcile import reconcile, write_report
 from .runtime import dangling_refs, ingest, match_runs, rollup
 from .snapshot import load_snapshot
@@ -330,6 +331,56 @@ def cmd_reconcile(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_ownership(args: argparse.Namespace) -> int:
+    root = Path(args.specs)
+    if not root.is_dir():
+        print(f"error: {root} is not a directory", file=sys.stderr)
+        return 2
+
+    families = load_families(args.owners)
+    plan = plan_ownership(root, families, include_components=args.components)
+
+    print(
+        f"specs: {plan.total}  change {len(plan.updates)}, "
+        f"unchanged {plan.unchanged}, unmapped {len(plan.unmapped)}"
+    )
+    for key, count in plan.by_family.most_common():
+        print(f"  {key:<34} {count:>5}")
+    if plan.by_owner:
+        print("owners: " + ", ".join(f"{owner} ({n})" for owner, n in plan.by_owner.most_common()))
+
+    # Both of these mean a spec would keep an owner nobody chose, so neither is
+    # a warning: the run stops before writing anything.
+    if plan.unassigned:
+        print(
+            f"\nerror: {len(plan.unassigned)} family(ies) still marked TBD — "
+            f"{', '.join(plan.unassigned)}",
+            file=sys.stderr,
+        )
+        return 2
+    if plan.unmapped:
+        print(
+            f"\nerror: {len(plan.unmapped)} spec(s) match no family — "
+            f"add a rule to {args.owners}",
+            file=sys.stderr,
+        )
+        for path in plan.unmapped[:10]:
+            print(f"  {path}", file=sys.stderr)
+        return 2
+
+    if not args.apply:
+        for path, key, old, new in plan.updates[:10]:
+            print(f"  {path.name}: {old or '(none)'} -> {new}  [{key}]")
+        if len(plan.updates) > 10:
+            print(f"  ... and {len(plan.updates) - 10} more")
+        print("\ndry run — re-run with --apply to write")
+        return 0
+
+    written = apply_ownership(plan, families, include_components=args.components)
+    print(f"\nwrote {written} spec(s)")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="rail2git", description="Git-native test management.")
     parser.add_argument("--version", action="version", version=f"rail2git {__version__}")
@@ -429,6 +480,18 @@ def build_parser() -> argparse.ArgumentParser:
     cap.add_argument("--captured-at", default=None, help="override the timestamp (for replays)")
     cap.add_argument("--out", default=None, help="where to write the snapshot JSON")
     cap.set_defaults(func=cmd_capture)
+
+    own = sub.add_parser("ownership", help="apply _meta/owners.yaml to a spec tree")
+    own.add_argument("--specs", default=".", help="root of the spec tree")
+    own.add_argument("--owners", required=True, help="path to _meta/owners.yaml")
+    own.add_argument(
+        "--components",
+        action="store_true",
+        help="also write the family's component: value (off by default — component names "
+        "are a separate decision from who owns the folder)",
+    )
+    own.add_argument("--apply", action="store_true", help="write the files")
+    own.set_defaults(func=cmd_ownership)
 
     return parser
 
