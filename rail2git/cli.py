@@ -16,7 +16,14 @@ import yaml
 
 from . import __version__
 from .ids import allocate, format_id, load_products, used_ids
-from .importer import ImportAborted, apply_import, plan_import
+from .bind import apply_bind, load_refs, plan_bind
+from .importer import (
+    ImportAborted,
+    apply_import,
+    apply_refresh,
+    plan_import,
+    plan_refresh,
+)
 from .capture import build as build_snapshot
 from .capture import load_cases, load_sections, write_snapshot
 from .dedup import find_clusters, write_report as write_dedup_report
@@ -454,6 +461,57 @@ def cmd_duplicates(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_refresh(args: argparse.Namespace) -> int:
+    root = Path(args.specs)
+    if not root.is_dir():
+        print(f"error: {root} is not a directory", file=sys.stderr)
+        return 2
+
+    snapshot = load_snapshot(args.snapshot)
+    updates, missing = plan_refresh(snapshot, specs_root=root)
+    print(f"cases: {len(snapshot.cases)}  body change: {len(updates)}  no spec: {len(missing)}")
+    if missing:
+        print(f"note: {len(missing)} case(s) have no spec claiming them", file=sys.stderr)
+
+    if not args.apply:
+        for path, _ in updates[:8]:
+            print(f"  {path.name}")
+        if len(updates) > 8:
+            print(f"  ... and {len(updates) - 8} more")
+        print("\ndry run — re-run with --apply to write")
+        return 0
+
+    print(f"\nrewrote {apply_refresh(updates)} body(ies); frontmatter untouched")
+    return 0
+
+
+def cmd_bind(args: argparse.Namespace) -> int:
+    root = Path(args.specs)
+    if not root.is_dir():
+        print(f"error: {root} is not a directory", file=sys.stderr)
+        return 2
+
+    refs = load_refs(args.mapping)
+    updates, missing = plan_bind(root, refs)
+    print(
+        f"cases with a bound test: {len(refs)}  "
+        f"specs to update: {len(updates)}  no spec: {len(missing)}"
+    )
+    if missing:
+        print(f"note: {len(missing)} bound case(s) have no spec — {', '.join(missing[:5])}", file=sys.stderr)
+
+    if not args.apply:
+        for path, _ in updates[:8]:
+            print(f"  {path.name}")
+        if len(updates) > 8:
+            print(f"  ... and {len(updates) - 8} more")
+        print("\ndry run — re-run with --apply to write")
+        return 0
+
+    print(f"\nwrote automation.test_refs into {apply_bind(updates)} spec(s)")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="rail2git", description="Git-native test management.")
     parser.add_argument("--version", action="version", version=f"rail2git {__version__}")
@@ -579,6 +637,18 @@ def build_parser() -> argparse.ArgumentParser:
     dup.add_argument("--specs", default=".", help="root of the spec tree")
     dup.add_argument("--out", default=None, help="write the review markdown here")
     dup.set_defaults(func=cmd_duplicates)
+
+    ref = sub.add_parser("refresh", help="re-render spec bodies from the capture")
+    ref.add_argument("--snapshot", required=True, help="the capture the specs came from")
+    ref.add_argument("--specs", default=".", help="root of the spec tree")
+    ref.add_argument("--apply", action="store_true", help="write the files")
+    ref.set_defaults(func=cmd_refresh)
+
+    bnd = sub.add_parser("bind", help="write automation.test_refs from a reconcile mapping")
+    bnd.add_argument("--mapping", required=True, help="mapping.json from `rail2git reconcile`")
+    bnd.add_argument("--specs", default=".", help="root of the spec tree")
+    bnd.add_argument("--apply", action="store_true", help="write the files")
+    bnd.set_defaults(func=cmd_bind)
 
     return parser
 

@@ -59,6 +59,24 @@ def test_leading_step_numbers_are_stripped():
     )
 
 
+def test_step_numbers_without_a_space_are_stripped():
+    """TestRail writes "1.Navigate"; the missing space used to defeat the strip."""
+    assert _steps("<p>1.Navigate to the Looker</p><p>2.Open the Explorer</p>", "") == (
+        ("Navigate to the Looker", ""),
+        ("Open the Explorer", ""),
+    )
+
+
+def test_expected_text_is_unnumbered_too():
+    assert _steps("<p>1.Go</p>", "<p>1.The page loads</p>") == (("Go", "The page loads"),)
+
+
+def test_a_decimal_is_not_mistaken_for_step_numbering():
+    assert _steps("<p>2.5 million records must fit</p>", "") == (
+        ("2.5 million records must fit", ""),
+    )
+
+
 def test_loaded_case_renders_clean_steps(tmp_path):
     """The whole chain: raw API case -> snapshot -> spec body, with no markup left."""
     snapshot = {

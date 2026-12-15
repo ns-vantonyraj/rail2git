@@ -27,7 +27,7 @@ from .ids import ProductRange, allocate, used_ids
 from .indexer import IndexResult
 from .model import AutomatedTest, TestRailCase
 from .snapshot import Snapshot
-from .spec import load_document, validate_text
+from .spec import load_document, split_document, validate_text
 
 _SLUG = re.compile(r"[^a-z0-9]+")
 
@@ -287,6 +287,43 @@ def plan_import(
         plan.create.append(PlannedSpec(case=case, tc_id=tc_id, path=relative, document=document))
 
     return plan
+
+
+def plan_refresh(
+    snapshot: Snapshot,
+    *,
+    specs_root: str | Path,
+) -> tuple[list[tuple[Path, str]], list[str]]:
+    """Re-render the body of every already-imported spec from the snapshot.
+
+    The body is derived; the frontmatter is not. Import, ownership and triage
+    all edit the frontmatter afterwards, so a refresh must leave it untouched
+    and rewrite only the Markdown. That makes it safe to re-run after any
+    change to how a case renders — a fixed decoder, a new table column — without
+    losing owner, component, tags or deprecation.
+    """
+    root = Path(specs_root)
+    claims = existing_covers(root)
+    updates: list[tuple[Path, str]] = []
+    missing: list[str] = []
+    for case in snapshot.cases:
+        path = claims.get(case.tr_id)
+        if path is None:
+            missing.append(case.tr_id)
+            continue
+        text = path.read_text(encoding="utf-8")
+        frontmatter, body = split_document(text)
+        rendered = render.render_body(case)
+        if body.strip() == rendered.strip():
+            continue
+        updates.append((path, f"---\n{frontmatter}\n---\n\n{rendered}"))
+    return updates, missing
+
+
+def apply_refresh(updates: Sequence[tuple[Path, str]]) -> int:
+    for path, text in updates:
+        path.write_text(text, encoding="utf-8")
+    return len(updates)
 
 
 def apply_import(

@@ -22,12 +22,27 @@ rail2git ingest --junit results.xml --specs ../test-specs --repo ../sample-repo 
   --commit "$GITHUB_SHA" --apply          # per-run state into _status/
 rail2git rollup --specs ../test-specs --apply   # _status/ -> runtime: blocks
 rail2git dedup --repo ../sample-repo --out DIR     # duplicate clusters (report only)
+rail2git duplicates --snapshot snapshot.json --specs ../test-specs \
+  --out DIR/duplicate-titles.md           # same title in one section, with a verdict
 rail2git validate ../test-specs        # schema + body sections + duplicate ids
 rail2git ids --meta ../test-specs/_meta/products.yaml --product advanced-analytics -n 5
 rail2git import --snapshot snapshot.json --specs ../test-specs \
   --meta ../test-specs/_meta/products.yaml --product advanced-analytics \
   --repo ../sample-repo --repo ../demo-repo                                 # dry run
+
+# After import, these edit the store in place. All dry-run by default.
+rail2git ownership  --specs ../test-specs --owners ../test-specs/_meta/owners.yaml --apply
+rail2git triage     --snapshot snapshot.json --mapping DIR/mapping.json \
+  --rules ../test-specs/_meta/triage.yaml --apply
+rail2git bind       --mapping DIR/mapping.json --specs ../test-specs --apply
+rail2git refresh    --snapshot snapshot.json --specs ../test-specs --apply
 ```
+
+`bind` writes the tests that automate a case into `automation.test_refs`, from
+reconcile's mapping — that is the field that makes a spec traceable to code
+rather than only to a TestRail id. `refresh` re-renders spec bodies from the
+capture while leaving frontmatter alone, so a rendering fix can be applied to
+an existing store without losing owners, components, tags or deprecations.
 
 Pass `--repo` for every repo that might hold a binding. With an index, `automated`
 means *a test binds this case* — TestRail's own flags no longer earn the word, and

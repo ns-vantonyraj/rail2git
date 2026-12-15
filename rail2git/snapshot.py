@@ -37,7 +37,10 @@ _TAG = re.compile(r"(?s)<[^>]+>")
 
 # Steps are usually written "1. do this" by hand. The rendered table already
 # has a # column, so the hand-numbering becomes noise ("1 | 1. do this").
-_STEP_NUMBER = re.compile(r"^\s*\d{1,2}\s*[.)]\s+")
+# TestRail often omits the space ("1.Navigate to the Looker"), so the separator
+# needs no trailing whitespace — but the next character must not be a digit,
+# or "2.5 million records" would lose its "2.".
+_STEP_NUMBER = re.compile(r"^\s*\d{1,2}\s*[.)]\s*(?=[^\d\s])")
 
 
 @dataclass(frozen=True)
@@ -141,7 +144,8 @@ def _steps(
     if structured:
         return structured
     actions = [_STEP_NUMBER.sub("", line) for line in _html_lines(steps_text)]
-    expectations = _html_lines(expected_text)
+    # The Expected column is one cell per row, so its hand-numbering is noise too.
+    expectations = [_STEP_NUMBER.sub("", line) for line in _html_lines(expected_text)]
     count = max(len(actions), len(expectations))
     return tuple(
         (
