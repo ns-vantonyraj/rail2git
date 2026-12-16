@@ -26,6 +26,7 @@ from .importer import (
 )
 from .capture import build as build_snapshot
 from .capture import load_cases, load_sections, write_snapshot
+from .testrail import RateLimiter, TestRailClient, TestRailError, load_credentials
 from .dedup import find_clusters, write_report as write_dedup_report
 from .duplicates import find_groups, summarise, write_report as write_duplicates_report
 from .supersede import apply_supersede, plan_supersede
@@ -267,18 +268,48 @@ def cmd_index(args: argparse.Namespace) -> int:
 
 
 def cmd_capture(args: argparse.Namespace) -> int:
-    cases = load_cases(args.cases)
-    sections = load_sections(args.sections)
+    live = args.cases is None and args.sections is None
+    if not live and not (args.cases and args.sections):
+        print(
+            "error: pass both --cases and --sections, or neither to fetch from TestRail",
+            file=sys.stderr,
+        )
+        return 2
+
     extra: list[dict] = []
     for path in args.extra_sections:
         extra.extend(load_sections(path))
+
+    if live:
+        if args.rpm < 1:
+            print("error: --rpm must be at least 1", file=sys.stderr)
+            return 2
+        try:
+            credentials = load_credentials(path=args.credentials)
+            client = TestRailClient(
+                credentials, limiter=RateLimiter(calls=args.rpm)
+            )
+            print(
+                f"fetching project {args.project} suite {args.suite} "
+                f"from {credentials.url}"
+            )
+            cases = client.get_cases(args.project, args.suite)
+            sections = client.get_sections(args.project, args.suite)
+        except TestRailError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        host = args.host or credentials.url
+    else:
+        cases = load_cases(args.cases)
+        sections = load_sections(args.sections)
+        host = args.host or "https://example.testrail.net"
 
     envelope, report = build_snapshot(
         cases,
         sections,
         project_id=args.project,
         suite_id=args.suite,
-        host=args.host,
+        host=host,
         captured_at=args.captured_at,
         extra_sections=extra,
     )
@@ -770,9 +801,15 @@ def build_parser() -> argparse.ArgumentParser:
     ded.add_argument("--out", default=None, help="write dedup-report.md and dedup.json here")
     ded.set_defaults(func=cmd_dedup)
 
-    cap = sub.add_parser("capture", help="pack raw TestRail output into a snapshot file")
-    cap.add_argument("--cases", required=True, help="JSON from tr.py cases")
-    cap.add_argument("--sections", required=True, help="JSON from tr.py get get_sections/…")
+    cap = sub.add_parser(
+        "capture",
+        help="snapshot a TestRail suite — fetch it live, or pack saved JSON",
+    )
+    cap.add_argument(
+        "--cases", default=None, help="saved JSON of cases; omit both this and "
+        "--sections to fetch from TestRail instead"
+    )
+    cap.add_argument("--sections", default=None, help="saved JSON of sections")
     cap.add_argument(
         "--extra-sections",
         action="append",
@@ -781,7 +818,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cap.add_argument("--project", type=int, required=True)
     cap.add_argument("--suite", type=int, required=True)
-    cap.add_argument("--host", default="https://example.testrail.net")
+    cap.add_argument(
+        "--credentials",
+        default=None,
+        help="JSON file with url/email/token (default: $RAIL2GIT_CREDENTIALS, "
+        "then ~/.rail2git/testrail.json; environment variables win)",
+    )
+    cap.add_argument(
+        "--rpm",
+        type=int,
+        default=180,
+        help="requests-per-minute ceiling while fetching (default 180)",
+    )
+    cap.add_argument(
+        "--host",
+        default=None,
+        help="TestRail host recorded in the snapshot (default: the credential "
+        "URL when fetching, https://example.testrail.net for saved JSON)",
+    )
     cap.add_argument("--captured-at", default=None, help="override the timestamp (for replays)")
     cap.add_argument("--out", default=None, help="where to write the snapshot JSON")
     cap.set_defaults(func=cmd_capture)

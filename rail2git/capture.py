@@ -6,12 +6,14 @@ Keeping it this way has one payoff that matters more than elegance: the snapshot
 becomes an audit artifact. "What did TestRail say on 2026-12-14" stays answerable
 after the system is gone, because the cases pass through byte-for-byte.
 
-Inputs are what ``tr.py`` actually prints:
+Inputs are raw TestRail API v2 payloads. ``rail2git capture`` fetches them
+itself (see ``testrail.py``); the file path remains for replays and for suites
+captured with another tool, and accepts either shape:
 
-* ``tr.py cases --project 17 --suite 929``  -> a bare JSON array
-* ``tr.py get get_sections/17 suite_id=929`` -> ``{"sections": [...]}``
+* a bare JSON array of cases
+* a mapping such as ``{"sections": [...]}`` or ``{"cases": [...]}``
 
-Both shapes are accepted, because a hand-saved file and a piped one differ.
+Both are accepted, because a hand-saved file and an API response differ.
 """
 
 from __future__ import annotations

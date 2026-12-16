@@ -15,6 +15,11 @@ code. If a change needs behaviour, it belongs here.
 ## Commands
 
 ```bash
+# Snapshot a suite straight from TestRail (rate-limited, resumable by re-running).
+# Credentials come from TESTRAIL_URL / TESTRAIL_EMAIL / TESTRAIL_API_KEY, or a
+# JSON file with {url, email, token} at ~/.rail2git/testrail.json.
+rail2git capture --project 17 --suite 929 --out snap.json
+# Replay a saved capture instead: pass --cases and --sections files.
 rail2git capture --cases c.json --sections s.json --project 17 --suite 929 --out snap.json
 rail2git index --repo ../sample-repo [--out index.json]   # tests + TestRail bindings
 rail2git reconcile --snapshot snapshot.json --repo ../sample-repo [--out DIR]
@@ -84,6 +89,7 @@ rail2git/
   indexer.py    repo scan -> AutomatedTest + CodeBinding (AST for python, tokenizer for ts/js)
   reconcile.py  cases x index -> buckets + review suggestions (deterministic only)
   capture.py    raw TestRail JSON -> normalised snapshot (the packer)
+  testrail.py   API v2 client: credentials, paging, sliding-window throttle, 429 backoff
   junit.py      JUnit XML -> TestRun
   runtime.py    TestRun -> _status/ -> runtime: block; dangling-ref check
   dedup.py      shared-case / same-leaf / name clusters (report only)
