@@ -5,4 +5,4 @@ writes it. Everything here is stdlib-first so it runs in GitHub Actions with
 no build step.
 """
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
